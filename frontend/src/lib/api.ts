@@ -204,3 +204,82 @@ export interface CSATAnalytics {
   }>;
   recentFeedbacks: ClientFeedbackItem[];
 }
+
+export interface InvoiceItem {
+  id: string;
+  invoiceNumber: string;
+  leadId: string | null;
+  clientName: string;
+  company: string;
+  clientEmail: string | null;
+  hoursBilled: number;
+  hourlyRate: number;
+  subtotal: number;
+  taxRate: number;
+  totalAmount: number;
+  status: 'DRAFT' | 'SENT' | 'PAID' | 'OVERDUE' | 'VOID';
+  issuedDate: string;
+  dueDate: string;
+  paidAt: string | null;
+  notes: string | null;
+  lead?: { id: string; name: string; company: string; value?: number | null } | null;
+}
+
+export interface BillingAnalytics {
+  totalInvoiced: number;
+  collectedRevenue: number;
+  pendingAR: number;
+  overdueAmount: number;
+  draftAmount: number;
+  billedHoursTotal: number;
+  collectionRate: number;
+  invoiceCount: number;
+  byClient: Array<{
+    company: string;
+    total: number;
+    paid: number;
+    outstanding: number;
+  }>;
+}
+
+export interface GoalItem {
+  id: string;
+  title: string;
+  description: string | null;
+  category: string;
+  quarter: string;
+  targetValue: number;
+  currentValue: number;
+  unit: string;
+  status: 'ON_TRACK' | 'AT_RISK' | 'COMPLETED';
+  dueDate: string | null;
+  ownerId: string;
+  owner: { id: string; name: string; department: string | null; position: string | null };
+}
+
+export interface CapacityDay {
+  date: string;
+  label: string;
+  weekday: string;
+  isWeekend: boolean;
+}
+
+export interface CapacityRow {
+  user: User;
+  activeDeals: number;
+  pipelineValue: number;
+  openTasks: number;
+  workloadRisk: 'LIGHT' | 'MANAGEABLE' | 'HIGH' | 'BURNOUT';
+  availabilityPercent: number;
+  leaveDays: number;
+  calendar: Array<{
+    date: string;
+    status: 'WEEKEND' | 'ON_LEAVE' | 'PENDING_LEAVE' | 'OVERLOADED' | 'AVAILABLE';
+    label: string;
+  }>;
+}
+
+export interface CapacityMatrix {
+  days: CapacityDay[];
+  rows: CapacityRow[];
+}

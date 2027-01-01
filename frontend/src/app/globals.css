@@ -575,3 +575,96 @@ p {
   border-color: var(--accent-primary);
   box-shadow: var(--shadow-sm);
 }
+
+/* Capacity Heatmap Calendar */
+.capacity-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.85rem;
+}
+
+.capacity-table th,
+.capacity-table td {
+  padding: 0.45rem 0.35rem;
+  border-bottom: 1px solid var(--border-color);
+  text-align: center;
+}
+
+.capacity-table th:first-child,
+.capacity-table td:first-child {
+  text-align: left;
+  padding-left: 0.5rem;
+  white-space: nowrap;
+}
+
+.cap-cell {
+  width: 28px;
+  height: 28px;
+  border-radius: 6px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 0.7rem;
+  font-weight: 700;
+  transition: transform var(--transition-fast);
+}
+
+.cap-cell:hover {
+  transform: scale(1.18);
+}
+
+.cap-available {
+  background: rgba(16, 185, 129, 0.16);
+  color: #059669;
+}
+
+.cap-overloaded {
+  background: rgba(245, 158, 11, 0.2);
+  color: #d97706;
+}
+
+.cap-pending_leave {
+  background: rgba(99, 102, 241, 0.18);
+  color: var(--accent-primary);
+  border: 1px dashed var(--accent-primary);
+}
+
+.cap-on_leave {
+  background: rgba(239, 68, 68, 0.2);
+  color: #dc2626;
+}
+
+.cap-weekend {
+  background: rgba(148, 163, 184, 0.14);
+  color: #94a3b8;
+}
+
+[data-theme="dark"] .cap-available {
+  background: rgba(16, 185, 129, 0.24);
+  color: #34d399;
+}
+
+[data-theme="dark"] .cap-overloaded {
+  background: rgba(245, 158, 11, 0.26);
+  color: #fbbf24;
+}
+
+[data-theme="dark"] .cap-on_leave {
+  background: rgba(239, 68, 68, 0.28);
+  color: #f87171;
+}
+
+/* Progress Bar */
+.progress-track {
+  height: 8px;
+  background: rgba(148, 163, 184, 0.2);
+  border-radius: 999px;
+  overflow: hidden;
+  width: 100%;
+}
+
+.progress-fill {
+  height: 100%;
+  border-radius: 999px;
+  transition: width 0.35s ease;
+}
