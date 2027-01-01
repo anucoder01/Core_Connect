@@ -11,7 +11,8 @@ import {
   Plus,
   Trash2,
   Printer,
-  TrendingUp
+  TrendingUp,
+  Target
 } from 'lucide-react';
 import AuthGuard from '../../../components/AuthGuard';
 import Navbar from '../../../components/Navbar';
@@ -22,11 +23,12 @@ import {
   type PulseCheck,
   type Task,
   type TimeEntryItem,
-  type AppraisalDossier
+  type AppraisalDossier,
+  type GoalItem
 } from '../../../lib/api';
 
-type TabView = 'work' | 'leave' | 'time' | 'dossier' | 'pulse';
-type Modal = 'leave' | 'pulse' | 'time' | null;
+type TabView = 'work' | 'leave' | 'time' | 'goals' | 'dossier' | 'pulse';
+type Modal = 'leave' | 'pulse' | 'time' | 'goal' | null;
 
 function EmployeeHub() {
   const [activeTab, setActiveTab] = useState<TabView>('work');
@@ -36,6 +38,7 @@ function EmployeeHub() {
   const [tasks, setTasks] = useState<Task[]>([]);
   const [timeEntries, setTimeEntries] = useState<TimeEntryItem[]>([]);
   const [dossier, setDossier] = useState<AppraisalDossier | null>(null);
+  const [goals, setGoals] = useState<GoalItem[]>([]);
 
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
@@ -44,13 +47,14 @@ function EmployeeHub() {
 
   const refresh = useCallback(async () => {
     try {
-      const [leaveRows, leadRows, pulseRows, taskRows, timeRows, dossierData] = await Promise.all([
+      const [leaveRows, leadRows, pulseRows, taskRows, timeRows, dossierData, goalRows] = await Promise.all([
         api<Leave[]>('/api/leaves'),
         api<Lead[]>('/api/leads'),
         api<PulseCheck[]>('/api/pulse'),
         api<Task[]>('/api/tasks'),
         api<TimeEntryItem[]>('/api/time-entries').catch(() => []),
         api<AppraisalDossier>('/api/appraisals').catch(() => null),
+        api<GoalItem[]>('/api/goals').catch(() => []),
       ]);
       setError('');
       setLeaves(leaveRows);
@@ -59,6 +63,7 @@ function EmployeeHub() {
       setTasks(taskRows);
       setTimeEntries(timeRows);
       setDossier(dossierData);
+      setGoals(goalRows);
     } catch (loadError) {
       setError(loadError instanceof Error ? loadError.message : 'Unable to load dashboard data.');
     } finally {
@@ -75,8 +80,9 @@ function EmployeeHub() {
       api<Task[]>('/api/tasks'),
       api<TimeEntryItem[]>('/api/time-entries').catch(() => []),
       api<AppraisalDossier>('/api/appraisals').catch(() => null),
+      api<GoalItem[]>('/api/goals').catch(() => []),
     ])
-      .then(([leaveRows, leadRows, pulseRows, taskRows, timeRows, dossierData]) => {
+      .then(([leaveRows, leadRows, pulseRows, taskRows, timeRows, dossierData, goalRows]) => {
         if (!active) return;
         setError('');
         setLeaves(leaveRows);
@@ -85,6 +91,7 @@ function EmployeeHub() {
         setTasks(taskRows);
         setTimeEntries(timeRows);
         setDossier(dossierData);
+        setGoals(goalRows);
       })
       .catch((loadError: unknown) => {
         if (!active) return;
@@ -179,6 +186,41 @@ function EmployeeHub() {
     }
   }
 
+  async function submitGoal(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const form = new FormData(event.currentTarget);
+    try {
+      await api('/api/goals', {
+        method: 'POST',
+        body: JSON.stringify({
+          title: form.get('title'),
+          description: form.get('description'),
+          category: form.get('category'),
+          quarter: form.get('quarter'),
+          targetValue: Number(form.get('targetValue')),
+          currentValue: Number(form.get('currentValue') || 0),
+          unit: form.get('unit'),
+          dueDate: form.get('dueDate') || null,
+        }),
+      });
+      setModal(null);
+      setNotice('Personal OKR created.');
+      await refresh();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not create goal.');
+    }
+  }
+
+  async function updateGoal(goal: GoalItem, patch: Partial<Pick<GoalItem, 'currentValue' | 'status'>>) {
+    try {
+      await api(`/api/goals/${goal.id}`, { method: 'PUT', body: JSON.stringify(patch) });
+      setNotice(`Updated "${goal.title}".`);
+      await refresh();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not update goal.');
+    }
+  }
+
   const activeLeads = leads.filter((l) => ['NEW', 'CONTACTED', 'QUALIFIED', 'PROPOSAL'].includes(l.status));
   const activePipelineValue = activeLeads.reduce((s, l) => s + (l.value || 0), 0);
   const totalHoursLogged = timeEntries.reduce((s, t) => s + t.hours, 0);
@@ -228,6 +270,13 @@ function EmployeeHub() {
           className={`subnav-tab ${activeTab === 'time' ? 'active' : ''}`}
         >
           <Clock size={15} /> Time Tracking ({totalHoursLogged.toFixed(1)}h)
+        </button>
+        <button
+          type="button"
+          onClick={() => setActiveTab('goals')}
+          className={`subnav-tab ${activeTab === 'goals' ? 'active' : ''}`}
+        >
+          <Target size={15} /> My Goals & OKRs ({goals.length})
         </button>
         <button
           type="button"
@@ -566,6 +615,81 @@ function EmployeeHub() {
               )}
             </div>
           )}
+
+          {/* TAB: Personal OKRs & Goals */}
+          {activeTab === 'goals' && (
+            <div className="glass-panel data-section">
+              <div className="section-heading">
+                <div>
+                  <h2>My Quarterly OKRs & Goals</h2>
+                  <p style={{ fontSize: '0.86rem' }}>Track progress toward your performance targets and growth milestones</p>
+                </div>
+                <button type="button" className="btn btn-primary btn-small" onClick={() => { setError(''); setModal('goal'); }}>
+                  <Plus size={14} /> Add Personal Goal
+                </button>
+              </div>
+              {goals.length === 0 ? (
+                <p>No OKR goals assigned yet.</p>
+              ) : (
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(300px, 1fr))', gap: '1rem' }}>
+                  {goals.map((goal) => {
+                    const pct = Math.min(Math.round((goal.currentValue / goal.targetValue) * 100), 100);
+                    const step = Math.max(goal.targetValue * 0.1, goal.unit === 'pts' ? 0.1 : 1);
+                    return (
+                      <article key={goal.id} className="kanban-card" style={{ padding: '1rem' }}>
+                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: '0.5rem' }}>
+                          <div>
+                            <span className="badge badge-info">{goal.category} • {goal.quarter}</span>
+                            <h3 style={{ fontSize: '1rem', marginTop: '0.35rem' }}>{goal.title}</h3>
+                          </div>
+                          <span className={`status-pill ${goal.status === 'COMPLETED' ? 'status-approved' : goal.status === 'AT_RISK' ? 'status-rejected' : 'status-done'}`}>
+                            {goal.status.replace('_', ' ')}
+                          </span>
+                        </div>
+                        {goal.description && <p style={{ fontSize: '0.84rem' }}>{goal.description}</p>}
+                        <div>
+                          <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.84rem', marginBottom: '0.3rem', fontWeight: 600 }}>
+                            <span>{goal.unit === '$' ? `$${goal.currentValue.toLocaleString()}` : `${goal.currentValue} ${goal.unit}`}</span>
+                            <span>{goal.unit === '$' ? `$${goal.targetValue.toLocaleString()}` : `${goal.targetValue} ${goal.unit}`} ({pct}%)</span>
+                          </div>
+                          <div className="progress-track">
+                            <div
+                              className="progress-fill"
+                              style={{
+                                width: `${pct}%`,
+                                background: goal.status === 'COMPLETED' ? 'var(--accent-success)' : goal.status === 'AT_RISK' ? 'var(--accent-danger)' : 'var(--accent-primary)',
+                              }}
+                            />
+                          </div>
+                        </div>
+                        <div style={{ display: 'flex', gap: '0.4rem', marginTop: '0.3rem', flexWrap: 'wrap' }}>
+                          {goal.status !== 'COMPLETED' && (
+                            <button
+                              type="button"
+                              className="btn btn-primary btn-small"
+                              onClick={() => void updateGoal(goal, { currentValue: Math.min(Number((goal.currentValue + step).toFixed(1)), goal.targetValue) })}
+                            >
+                              + Progress
+                            </button>
+                          )}
+                          {goal.status === 'ON_TRACK' && (
+                            <button type="button" className="btn btn-secondary btn-small" onClick={() => void updateGoal(goal, { status: 'AT_RISK' })}>
+                              Flag At Risk
+                            </button>
+                          )}
+                          {goal.status === 'AT_RISK' && (
+                            <button type="button" className="btn btn-secondary btn-small" onClick={() => void updateGoal(goal, { status: 'ON_TRACK' })}>
+                              Back On Track
+                            </button>
+                          )}
+                        </div>
+                      </article>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          )}
         </>
       )}
     </main>
@@ -668,6 +792,41 @@ function EmployeeHub() {
               <textarea name="description" rows={2} required placeholder="Architecture design, cluster rollout, testing, etc..." />
             </label>
             <button className="btn btn-primary" type="submit">Save Time Log</button>
+          </form>
+        </section>
+      </div>
+    )}
+
+    {/* MODAL 4: Personal OKR Goal */}
+    {modal === 'goal' && (
+      <div className="modal-backdrop" role="presentation" onMouseDown={(e) => { if (e.target === e.currentTarget) setModal(null); }}>
+        <section className="glass-panel modal-panel" role="dialog" aria-modal="true" aria-labelledby="emp-goal-title">
+          <div className="modal-heading">
+            <h2 id="emp-goal-title">Add Personal OKR Goal</h2>
+            <button className="icon-button" aria-label="Close" onClick={() => setModal(null)}>×</button>
+          </div>
+          <form className="form-stack" onSubmit={submitGoal}>
+            <label>Goal Title<input name="title" required placeholder="e.g. Complete AWS Solutions Architect Cert" /></label>
+            <label>Description<textarea name="description" rows={2} /></label>
+            <div className="form-row">
+              <label>Category
+                <select name="category" defaultValue="Learning">
+                  <option value="Delivery">Delivery</option>
+                  <option value="Revenue">Revenue</option>
+                  <option value="Utilization">Utilization</option>
+                  <option value="CSAT">CSAT</option>
+                  <option value="Learning">Learning</option>
+                </select>
+              </label>
+              <label>Quarter<input name="quarter" required defaultValue="Q1 2027" /></label>
+            </div>
+            <div className="form-row">
+              <label>Target<input name="targetValue" type="number" step="0.1" min="0.1" required defaultValue="100" /></label>
+              <label>Current<input name="currentValue" type="number" step="0.1" min="0" defaultValue="0" /></label>
+              <label>Unit<input name="unit" required defaultValue="%" /></label>
+            </div>
+            <label>Due Date<input name="dueDate" type="date" /></label>
+            <button className="btn btn-primary" type="submit">Create Goal</button>
           </form>
         </section>
       </div>
