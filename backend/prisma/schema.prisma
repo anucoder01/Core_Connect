@@ -26,10 +26,12 @@ model User {
   assignedTasks Task[]
   notifications Notification[]
   timeEntries   TimeEntry[]
+  goals         Goal[]
 
   // CRM relations
   managedLeads  Lead[]
   auditEvents   AuditLog[] @relation("AuditActor")
+  invoices      Invoice[]  @relation("InvoiceCreator")
 }
 
 model Lead {
@@ -51,6 +53,7 @@ model Lead {
 
   clientFeedbacks   ClientFeedback[]
   timeEntries       TimeEntry[]
+  invoices          Invoice[]
 
   @@index([assigneeId, status])
   @@index([expectedCloseDate])
@@ -166,4 +169,51 @@ model TimeEntry {
 
   @@index([userId, date])
   @@index([leadId, date])
+}
+
+model Invoice {
+  id            String    @id @default(uuid())
+  invoiceNumber String    @unique
+  leadId        String?
+  lead          Lead?     @relation(fields: [leadId], references: [id], onDelete: SetNull)
+  clientName    String
+  company       String
+  clientEmail   String?
+  hoursBilled   Float     @default(0)
+  hourlyRate    Float     @default(150)
+  subtotal      Float
+  taxRate       Float     @default(0)
+  totalAmount   Float
+  status        String    @default("DRAFT") // DRAFT, SENT, PAID, OVERDUE, VOID
+  issuedDate    DateTime  @default(now())
+  dueDate       DateTime
+  paidAt        DateTime?
+  notes         String?
+  createdById   String?
+  createdBy     User?     @relation("InvoiceCreator", fields: [createdById], references: [id], onDelete: SetNull)
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+
+  @@index([status, dueDate])
+  @@index([leadId])
+}
+
+model Goal {
+  id           String    @id @default(uuid())
+  title        String
+  description  String?
+  category     String    @default("Delivery") // Revenue, Delivery, Utilization, CSAT, Learning
+  quarter      String    @default("Q1 2027")
+  targetValue  Float
+  currentValue Float     @default(0)
+  unit         String    @default("%") // $, %, deals, hrs, pts
+  status       String    @default("ON_TRACK") // ON_TRACK, AT_RISK, COMPLETED
+  dueDate      DateTime?
+  ownerId      String
+  owner        User      @relation(fields: [ownerId], references: [id], onDelete: Cascade)
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
+
+  @@index([ownerId, quarter])
+  @@index([status])
 }

@@ -6,6 +6,8 @@ async function main() {
   console.log('Seeding CoreConnect Unified Database...');
 
   // Clean existing tables in reverse dependency order
+  await prisma.invoice.deleteMany();
+  await prisma.goal.deleteMany();
   await prisma.timeEntry.deleteMany();
   await prisma.clientFeedback.deleteMany();
   await prisma.notification.deleteMany();
@@ -399,6 +401,168 @@ async function main() {
   });
 
   console.log('Seeded Notifications');
+
+  // 8b. Create Invoices from CRM Deals & Billable Hours
+  await prisma.invoice.create({
+    data: {
+      invoiceNumber: 'INV-2027-1001',
+      leadId: lead4.id,
+      clientName: 'Dr. Miles Bennett',
+      company: 'Cyberdyne Systems',
+      clientEmail: 'engineering@cyberdyne.com',
+      hoursBilled: 180,
+      hourlyRate: 165,
+      subtotal: 29700,
+      taxRate: 10,
+      totalAmount: 32670,
+      status: 'PAID',
+      issuedDate: new Date(Date.now() - 35 * 24 * 60 * 60 * 1000),
+      dueDate: new Date(Date.now() - 5 * 24 * 60 * 60 * 1000),
+      paidAt: new Date(Date.now() - 8 * 24 * 60 * 60 * 1000),
+      notes: 'Phase 1 Multi-Region Kubernetes rollout and SLA handoff.',
+      createdById: admin.id
+    }
+  });
+
+  await prisma.invoice.create({
+    data: {
+      invoiceNumber: 'INV-2027-1002',
+      leadId: lead1.id,
+      clientName: 'VP Technology',
+      company: 'Acme Global Corp',
+      clientEmail: 'vp.tech@acmeglobal.com',
+      hoursBilled: 96,
+      hourlyRate: 150,
+      subtotal: 14400,
+      taxRate: 10,
+      totalAmount: 15840,
+      status: 'SENT',
+      issuedDate: new Date(Date.now() - 10 * 24 * 60 * 60 * 1000),
+      dueDate: new Date(Date.now() + 20 * 24 * 60 * 60 * 1000),
+      notes: 'Cloud migration discovery, architecture blueprint, and AWS staging setup.',
+      createdById: admin.id
+    }
+  });
+
+  await prisma.invoice.create({
+    data: {
+      invoiceNumber: 'INV-2027-1003',
+      leadId: lead2.id,
+      clientName: 'CTO Office',
+      company: 'FinTech Nexus',
+      clientEmail: 'cto@fintechnexus.io',
+      hoursBilled: 64,
+      hourlyRate: 175,
+      subtotal: 11200,
+      taxRate: 8,
+      totalAmount: 12096,
+      status: 'OVERDUE',
+      issuedDate: new Date(Date.now() - 40 * 24 * 60 * 60 * 1000),
+      dueDate: new Date(Date.now() - 10 * 24 * 60 * 60 * 1000),
+      notes: 'SOC2 architecture audit and streaming pipeline benchmark.',
+      createdById: admin.id
+    }
+  });
+
+  await prisma.invoice.create({
+    data: {
+      invoiceNumber: 'INV-2027-1004',
+      leadId: lead3.id,
+      clientName: 'Procurement Team',
+      company: 'Globex Logistics',
+      clientEmail: 'procurement@globex.com',
+      hoursBilled: 24,
+      hourlyRate: 150,
+      subtotal: 3600,
+      taxRate: 0,
+      totalAmount: 3600,
+      status: 'DRAFT',
+      issuedDate: now,
+      dueDate: nextMonth,
+      notes: 'Draft invoice for AI helpdesk integration workshop.',
+      createdById: admin.id
+    }
+  });
+
+  console.log('Seeded Invoices');
+
+  // 8c. Create Quarterly OKRs / Performance Goals
+  await prisma.goal.create({
+    data: {
+      title: 'Close Enterprise Cloud Migration Portfolio',
+      description: 'Deliver signed proposals and close active AWS cloud deals for Acme & FinTech Nexus.',
+      category: 'Revenue',
+      quarter: 'Q1 2027',
+      targetValue: 200000,
+      currentValue: 135000,
+      unit: '$',
+      status: 'ON_TRACK',
+      dueDate: new Date(Date.now() + 60 * 24 * 60 * 60 * 1000),
+      ownerId: john.id
+    }
+  });
+
+  await prisma.goal.create({
+    data: {
+      title: 'Maintain 85%+ Billable Utilization Without Burnout',
+      description: 'Balance client billable hours with sustainable workload check-ins.',
+      category: 'Utilization',
+      quarter: 'Q1 2027',
+      targetValue: 85,
+      currentValue: 92,
+      unit: '%',
+      status: 'COMPLETED',
+      dueDate: new Date(Date.now() + 45 * 24 * 60 * 60 * 1000),
+      ownerId: john.id
+    }
+  });
+
+  await prisma.goal.create({
+    data: {
+      title: 'Achieve 4.8+ Client CSAT on Multi-Region Rollouts',
+      description: 'Keep post-delivery client feedback scores consistently high across Kubernetes clients.',
+      category: 'CSAT',
+      quarter: 'Q1 2027',
+      targetValue: 4.8,
+      currentValue: 4.9,
+      unit: 'pts',
+      status: 'COMPLETED',
+      dueDate: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000),
+      ownerId: sarah.id
+    }
+  });
+
+  await prisma.goal.create({
+    data: {
+      title: 'Complete SOC2 Automated Security Playbook',
+      description: 'Standardize compliance checklists and reusable CI/CD security templates.',
+      category: 'Delivery',
+      quarter: 'Q1 2027',
+      targetValue: 100,
+      currentValue: 65,
+      unit: '%',
+      status: 'ON_TRACK',
+      dueDate: new Date(Date.now() + 50 * 24 * 60 * 60 * 1000),
+      ownerId: sarah.id
+    }
+  });
+
+  await prisma.goal.create({
+    data: {
+      title: 'Expand Enterprise B2B Pipeline by 5 Qualified Deals',
+      description: 'Source and qualify net-new logistics and fintech opportunities.',
+      category: 'Revenue',
+      quarter: 'Q1 2027',
+      targetValue: 5,
+      currentValue: 2,
+      unit: 'deals',
+      status: 'AT_RISK',
+      dueDate: new Date(Date.now() + 25 * 24 * 60 * 60 * 1000),
+      ownerId: alex.id
+    }
+  });
+
+  console.log('Seeded Quarterly OKR Goals');
 
   // 9. Initial Audit Logs
   await prisma.auditLog.create({
