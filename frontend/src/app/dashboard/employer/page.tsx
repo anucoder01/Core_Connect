@@ -17,7 +17,14 @@ import {
   TrendingUp,
   SlidersHorizontal,
   Flame,
-  Printer
+  Printer,
+  Receipt,
+  Target,
+  Users,
+  Download,
+  UserPlus,
+  CheckCircle2,
+  AlertTriangle
 } from 'lucide-react';
 import AuthGuard from '../../../components/AuthGuard';
 import Navbar from '../../../components/Navbar';
@@ -34,11 +41,15 @@ import {
   type AppraisalDossier,
   type CSATAnalytics,
   type UtilizationData,
-  type ClientFeedbackItem
+  type ClientFeedbackItem,
+  type InvoiceItem,
+  type BillingAnalytics,
+  type GoalItem,
+  type CapacityMatrix
 } from '../../../lib/api';
 
-type TabView = 'operations' | 'kanban' | 'appraisals' | 'csat' | 'utilization';
-type Modal = 'lead' | 'task' | 'matchmaker' | 'feedback' | null;
+type TabView = 'operations' | 'kanban' | 'appraisals' | 'csat' | 'utilization' | 'billing' | 'goals' | 'capacity';
+type Modal = 'lead' | 'task' | 'matchmaker' | 'feedback' | 'invoice' | 'goal' | 'user' | 'editUser' | 'invoicePreview' | null;
 const statuses: Lead['status'][] = ['NEW', 'CONTACTED', 'QUALIFIED', 'PROPOSAL', 'WON', 'LOST'];
 
 function EmployerCenter() {
@@ -54,12 +65,22 @@ function EmployerCenter() {
   const [auditCursor, setAuditCursor] = useState<string | null>(null);
   const [loadingAudit, setLoadingAudit] = useState(false);
 
-  // New Features Data
+  // Existing Features Data
   const [appraisals, setAppraisals] = useState<AppraisalDossier[]>([]);
   const [selectedAppraisalUser, setSelectedAppraisalUser] = useState<string>('');
   const [csatData, setCsatData] = useState<CSATAnalytics | null>(null);
   const [feedbacks, setFeedbacks] = useState<ClientFeedbackItem[]>([]);
   const [utilization, setUtilization] = useState<UtilizationData | null>(null);
+
+  // New 3 Features Data (Invoicing, OKRs, Capacity & Directory)
+  const [invoices, setInvoices] = useState<InvoiceItem[]>([]);
+  const [billing, setBilling] = useState<BillingAnalytics | null>(null);
+  const [goals, setGoals] = useState<GoalItem[]>([]);
+  const [goalQuarterFilter, setGoalQuarterFilter] = useState<string>('ALL');
+  const [capacity, setCapacity] = useState<CapacityMatrix | null>(null);
+  const [previewInvoice, setPreviewInvoice] = useState<InvoiceItem | null>(null);
+  const [editingUser, setEditingUser] = useState<User | null>(null);
+  const [invoiceAutoHours, setInvoiceAutoHours] = useState<boolean>(true);
 
   // Matchmaker Modal Data
   const [matchmakerData, setMatchmakerData] = useState<MatchmakerResponse | null>(null);
@@ -75,7 +96,7 @@ function EmployerCenter() {
 
   const refresh = useCallback(async () => {
     try {
-      const [leadRows, leaveRows, pulseRows, taskRows, people, auditPage, appraisalList, csatRes, feedbackList, utilRes] = await Promise.all([
+      const [leadRows, leaveRows, pulseRows, taskRows, people, auditPage, appraisalList, csatRes, feedbackList, utilRes, invoiceRows, billingRes, goalRows, capacityRes] = await Promise.all([
         api<Lead[]>('/api/leads'),
         api<Leave[]>('/api/leaves'),
         api<PulseCheck[]>('/api/pulse'),
@@ -86,6 +107,10 @@ function EmployerCenter() {
         api<CSATAnalytics>('/api/analytics/csat-correlation').catch(() => null),
         api<ClientFeedbackItem[]>('/api/client-feedback').catch(() => []),
         api<UtilizationData>('/api/analytics/utilization').catch(() => null),
+        api<InvoiceItem[]>('/api/invoices').catch(() => []),
+        api<BillingAnalytics>('/api/analytics/billing').catch(() => null),
+        api<GoalItem[]>('/api/goals').catch(() => []),
+        api<CapacityMatrix>('/api/analytics/capacity').catch(() => null),
       ]);
       setError('');
       setLeads(leadRows);
@@ -102,6 +127,10 @@ function EmployerCenter() {
       setCsatData(csatRes);
       setFeedbacks(feedbackList);
       setUtilization(utilRes);
+      setInvoices(invoiceRows);
+      setBilling(billingRes);
+      setGoals(goalRows);
+      setCapacity(capacityRes);
     } catch (loadError) {
       setError(loadError instanceof Error ? loadError.message : 'Unable to load dashboard data.');
     } finally {
@@ -122,8 +151,12 @@ function EmployerCenter() {
       api<CSATAnalytics>('/api/analytics/csat-correlation').catch(() => null),
       api<ClientFeedbackItem[]>('/api/client-feedback').catch(() => []),
       api<UtilizationData>('/api/analytics/utilization').catch(() => null),
+      api<InvoiceItem[]>('/api/invoices').catch(() => []),
+      api<BillingAnalytics>('/api/analytics/billing').catch(() => null),
+      api<GoalItem[]>('/api/goals').catch(() => []),
+      api<CapacityMatrix>('/api/analytics/capacity').catch(() => null),
     ])
-      .then(([leadRows, leaveRows, pulseRows, taskRows, people, auditPage, appraisalList, csatRes, feedbackList, utilRes]) => {
+      .then(([leadRows, leaveRows, pulseRows, taskRows, people, auditPage, appraisalList, csatRes, feedbackList, utilRes, invoiceRows, billingRes, goalRows, capacityRes]) => {
         if (!active) return;
         setError('');
         setLeads(leadRows);
@@ -138,6 +171,10 @@ function EmployerCenter() {
         setCsatData(csatRes);
         setFeedbacks(feedbackList);
         setUtilization(utilRes);
+        setInvoices(invoiceRows);
+        setBilling(billingRes);
+        setGoals(goalRows);
+        setCapacity(capacityRes);
       })
       .catch((loadError: unknown) => {
         if (!active) return;
@@ -255,6 +292,140 @@ function EmployerCenter() {
     }
   }
 
+  async function submitInvoice(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const form = new FormData(event.currentTarget);
+    const leadId = String(form.get('leadId') || '');
+    const payload = {
+      leadId: leadId || null,
+      clientName: String(form.get('clientName') || ''),
+      company: String(form.get('company') || ''),
+      clientEmail: String(form.get('clientEmail') || ''),
+      hourlyRate: Number(form.get('hourlyRate') || 150),
+      taxRate: Number(form.get('taxRate') || 0),
+      hoursBilled: Number(form.get('hoursBilled') || 0),
+      dueDate: String(form.get('dueDate') || ''),
+      status: String(form.get('status') || 'DRAFT'),
+      notes: String(form.get('notes') || ''),
+      fromTimeEntries: invoiceAutoHours && Boolean(leadId),
+    };
+    try {
+      const created = await api<InvoiceItem>('/api/invoices', { method: 'POST', body: JSON.stringify(payload) });
+      setModal(null);
+      setNotice(`Invoice ${created.invoiceNumber} created ($${created.totalAmount.toLocaleString()}).`);
+      await refresh();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not create invoice.');
+    }
+  }
+
+  async function updateInvoiceStatus(inv: InvoiceItem, status: InvoiceItem['status']) {
+    try {
+      await api(`/api/invoices/${inv.id}`, { method: 'PUT', body: JSON.stringify({ status }) });
+      setNotice(`Invoice ${inv.invoiceNumber} marked ${status}.`);
+      await refresh();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not update invoice status.');
+    }
+  }
+
+  async function submitGoal(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const form = new FormData(event.currentTarget);
+    try {
+      await api('/api/goals', {
+        method: 'POST',
+        body: JSON.stringify({
+          title: form.get('title'),
+          description: form.get('description'),
+          category: form.get('category'),
+          quarter: form.get('quarter'),
+          ownerId: form.get('ownerId'),
+          targetValue: Number(form.get('targetValue')),
+          currentValue: Number(form.get('currentValue') || 0),
+          unit: form.get('unit'),
+          dueDate: form.get('dueDate') || null,
+        }),
+      });
+      setModal(null);
+      setNotice('OKR goal assigned.');
+      await refresh();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not create goal.');
+    }
+  }
+
+  async function updateGoal(goal: GoalItem, patch: Partial<Pick<GoalItem, 'currentValue' | 'status'>>) {
+    try {
+      await api(`/api/goals/${goal.id}`, { method: 'PUT', body: JSON.stringify(patch) });
+      setNotice(`Updated "${goal.title}".`);
+      await refresh();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not update goal.');
+    }
+  }
+
+  async function submitUser(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const form = new FormData(event.currentTarget);
+    try {
+      const created = await api<User>('/api/users', {
+        method: 'POST',
+        body: JSON.stringify({
+          name: form.get('name'),
+          email: form.get('email'),
+          password: form.get('password'),
+          role: form.get('role'),
+          department: form.get('department'),
+          position: form.get('position'),
+          salary: form.get('salary'),
+          skills: form.get('skills'),
+        }),
+      });
+      setModal(null);
+      setNotice(`Onboarded ${created.name} into the team directory.`);
+      await refresh();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not onboard team member.');
+    }
+  }
+
+  async function submitEditUser(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!editingUser) return;
+    const form = new FormData(event.currentTarget);
+    try {
+      await api(`/api/users/${editingUser.id}`, {
+        method: 'PUT',
+        body: JSON.stringify({
+          name: form.get('name'),
+          department: form.get('department'),
+          position: form.get('position'),
+          skills: form.get('skills'),
+        }),
+      });
+      setModal(null);
+      setEditingUser(null);
+      setNotice('Team member profile & skill tags updated.');
+      await refresh();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not update team member.');
+    }
+  }
+
+  function exportCsv(filename: string, headers: string[], rows: Array<Array<string | number>>) {
+    const csv = [headers, ...rows]
+      .map((row) => row.map((cell) => `"${String(cell).replace(/"/g, '""')}"`).join(','))
+      .join('\n');
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = filename;
+    link.click();
+    URL.revokeObjectURL(url);
+  }
+
   async function remove(path: string, label: string) {
     if (!window.confirm(`Delete this ${label}? This action cannot be undone.`)) return;
     try { await api(path, { method: 'DELETE' }); setNotice(`${label[0].toUpperCase()}${label.slice(1)} deleted.`); await refresh(); }
@@ -281,6 +452,8 @@ function EmployerCenter() {
   const currentDossier = appraisals.find((a) => a.user.id === selectedAppraisalUser) || appraisals[0];
   const totalPipelineValue = leads.filter(l => !['LOST'].includes(l.status)).reduce((s, l) => s + (l.value || 0), 0);
   const wonPipelineValue = leads.filter(l => l.status === 'WON').reduce((s, l) => s + (l.value || 0), 0);
+  const goalQuarters = ['ALL', ...Array.from(new Set(goals.map((g) => g.quarter)))];
+  const filteredGoals = goalQuarterFilter === 'ALL' ? goals : goals.filter((g) => g.quarter === goalQuarterFilter);
 
   return <>
     <Navbar />
@@ -339,6 +512,27 @@ function EmployerCenter() {
           className={`subnav-tab ${activeTab === 'utilization' ? 'active' : ''}`}
         >
           <Clock size={15} /> Utilization & Budgets
+        </button>
+        <button
+          type="button"
+          onClick={() => setActiveTab('billing')}
+          className={`subnav-tab ${activeTab === 'billing' ? 'active' : ''}`}
+        >
+          <Receipt size={15} /> Invoices & Billing ({invoices.length})
+        </button>
+        <button
+          type="button"
+          onClick={() => setActiveTab('goals')}
+          className={`subnav-tab ${activeTab === 'goals' ? 'active' : ''}`}
+        >
+          <Target size={15} /> Goals & OKRs ({goals.length})
+        </button>
+        <button
+          type="button"
+          onClick={() => setActiveTab('capacity')}
+          className={`subnav-tab ${activeTab === 'capacity' ? 'active' : ''}`}
+        >
+          <Users size={15} /> Team & Capacity ({users.length})
         </button>
       </nav>
 
@@ -878,6 +1072,376 @@ function EmployerCenter() {
               </div>
             </div>
           )}
+
+          {/* TAB 6: Automated Invoicing & Revenue Billing */}
+          {activeTab === 'billing' && (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '1.5rem' }}>
+              <section className="data-grid data-grid-four">
+                <article className="glass-panel data-card">
+                  <span><CheckCircle2 size={16} /> Collected Revenue</span>
+                  <strong style={{ color: 'var(--accent-success)' }}>${(billing?.collectedRevenue ?? 0).toLocaleString()}</strong>
+                  <small>{billing?.collectionRate ?? 0}% collection rate</small>
+                </article>
+                <article className="glass-panel data-card">
+                  <span><Receipt size={16} /> Pending AR (Sent)</span>
+                  <strong>${(billing?.pendingAR ?? 0).toLocaleString()}</strong>
+                  <small>Awaiting client settlement</small>
+                </article>
+                <article className="glass-panel data-card">
+                  <span><AlertTriangle size={16} /> Overdue Balance</span>
+                  <strong style={{ color: (billing?.overdueAmount ?? 0) > 0 ? 'var(--accent-danger)' : 'inherit' }}>
+                    ${(billing?.overdueAmount ?? 0).toLocaleString()}
+                  </strong>
+                  <small>Requires payment follow-up</small>
+                </article>
+                <article className="glass-panel data-card">
+                  <span><Clock size={16} /> Total Hours Billed</span>
+                  <strong>{(billing?.billedHoursTotal ?? 0).toFixed(1)}h</strong>
+                  <small>{billing?.invoiceCount ?? 0} active invoices</small>
+                </article>
+              </section>
+
+              <div className="glass-panel data-section">
+                <div className="section-heading">
+                  <h2>Client Invoices & Accounts Receivable</h2>
+                  <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
+                    <button
+                      type="button"
+                      className="btn btn-secondary btn-small"
+                      onClick={() => exportCsv(
+                        'coreconnect-invoices.csv',
+                        ['Invoice #', 'Company', 'Client', 'Hours', 'Rate', 'Subtotal', 'Tax %', 'Total', 'Status', 'Due Date'],
+                        invoices.map((i) => [i.invoiceNumber, i.company, i.clientName, i.hoursBilled, i.hourlyRate, i.subtotal, i.taxRate, i.totalAmount, i.status, i.dueDate.slice(0, 10)])
+                      )}
+                    >
+                      <Download size={14} /> Export CSV
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-primary btn-small"
+                      onClick={() => { setError(''); setInvoiceAutoHours(true); setModal('invoice'); }}
+                    >
+                      <Plus size={14} /> Generate Invoice
+                    </button>
+                  </div>
+                </div>
+
+                {invoices.length === 0 ? (
+                  <p>No invoices generated yet.</p>
+                ) : (
+                  <div className="table-scroll">
+                    <table>
+                      <thead>
+                        <tr>
+                          <th>Invoice #</th>
+                          <th>Client / Deal</th>
+                          <th>Hours & Rate</th>
+                          <th>Total (incl. Tax)</th>
+                          <th>Due Date</th>
+                          <th>Status</th>
+                          <th>Actions</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {invoices.map((inv) => (
+                          <tr key={inv.id}>
+                            <td><strong>{inv.invoiceNumber}</strong></td>
+                            <td>
+                              <strong>{inv.company}</strong>
+                              <small className="cell-detail">{inv.clientName}{inv.lead ? ` • ${inv.lead.name}` : ''}</small>
+                            </td>
+                            <td>{inv.hoursBilled}h @ ${inv.hourlyRate}/hr</td>
+                            <td><strong>${inv.totalAmount.toLocaleString()}</strong>{inv.taxRate > 0 ? <small className="cell-detail">incl. {inv.taxRate}% tax</small> : null}</td>
+                            <td>{new Date(inv.dueDate).toLocaleDateString()}</td>
+                            <td>
+                              <span className={`status-pill ${inv.status === 'PAID' ? 'status-approved' : inv.status === 'OVERDUE' ? 'status-rejected' : inv.status === 'SENT' ? 'status-done' : 'status-pending'}`}>
+                                {inv.status}
+                              </span>
+                            </td>
+                            <td>
+                              <div className="row-actions">
+                                <button type="button" className="btn btn-secondary btn-small" onClick={() => { setPreviewInvoice(inv); setModal('invoicePreview'); }} title="View / Print">
+                                  <Printer size={13} />
+                                </button>
+                                {inv.status === 'DRAFT' && (
+                                  <button type="button" className="btn btn-primary btn-small" onClick={() => void updateInvoiceStatus(inv, 'SENT')}>Send</button>
+                                )}
+                                {(inv.status === 'SENT' || inv.status === 'OVERDUE') && (
+                                  <button type="button" className="btn btn-primary btn-small" onClick={() => void updateInvoiceStatus(inv, 'PAID')}>Mark Paid</button>
+                                )}
+                                {inv.status === 'SENT' && (
+                                  <button type="button" className="btn btn-secondary btn-small" onClick={() => void updateInvoiceStatus(inv, 'OVERDUE')}>Overdue</button>
+                                )}
+                                <button type="button" className="icon-button danger" aria-label={`Delete ${inv.invoiceNumber}`} onClick={() => void remove(`/api/invoices/${inv.id}`, 'invoice')}>
+                                  <Trash2 size={14} />
+                                </button>
+                              </div>
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </div>
+
+              {billing && billing.byClient.length > 0 && (
+                <div className="glass-panel data-section">
+                  <h2>Revenue Realization by Client</h2>
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: '0.85rem' }}>
+                    {billing.byClient.map((client) => {
+                      const pct = client.total > 0 ? Math.round((client.paid / client.total) * 100) : 0;
+                      return (
+                        <div key={client.company}>
+                          <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.9rem', marginBottom: '0.35rem' }}>
+                            <strong>{client.company}</strong>
+                            <span>${client.paid.toLocaleString()} paid / ${client.total.toLocaleString()} invoiced ({pct}%)</span>
+                          </div>
+                          <div className="progress-track">
+                            <div className="progress-fill" style={{ width: `${pct}%`, background: pct === 100 ? 'var(--accent-success)' : 'var(--accent-primary)' }} />
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* TAB 7: Quarterly OKRs & Performance Goals */}
+          {activeTab === 'goals' && (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '1.5rem' }}>
+              <section className="data-grid data-grid-four">
+                <article className="glass-panel data-card">
+                  <span><Target size={16} /> Total OKRs</span>
+                  <strong>{filteredGoals.length}</strong>
+                  <small>Across {goalQuarterFilter === 'ALL' ? 'all quarters' : goalQuarterFilter}</small>
+                </article>
+                <article className="glass-panel data-card">
+                  <span><CheckCircle2 size={16} /> Completed</span>
+                  <strong style={{ color: 'var(--accent-success)' }}>{filteredGoals.filter((g) => g.status === 'COMPLETED').length}</strong>
+                  <small>Target achieved</small>
+                </article>
+                <article className="glass-panel data-card">
+                  <span><TrendingUp size={16} /> On Track</span>
+                  <strong style={{ color: 'var(--accent-primary)' }}>{filteredGoals.filter((g) => g.status === 'ON_TRACK').length}</strong>
+                  <small>Steady execution</small>
+                </article>
+                <article className="glass-panel data-card">
+                  <span><AlertTriangle size={16} /> At Risk</span>
+                  <strong style={{ color: filteredGoals.some((g) => g.status === 'AT_RISK') ? 'var(--accent-danger)' : 'inherit' }}>
+                    {filteredGoals.filter((g) => g.status === 'AT_RISK').length}
+                  </strong>
+                  <small>Needs coaching / support</small>
+                </article>
+              </section>
+
+              <div className="glass-panel data-section">
+                <div className="section-heading">
+                  <h2>Team OKRs & Milestone Tracker</h2>
+                  <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap', alignItems: 'center' }}>
+                    <select
+                      aria-label="Filter OKR quarter"
+                      value={goalQuarterFilter}
+                      onChange={(e) => setGoalQuarterFilter(e.target.value)}
+                      style={{ padding: '0.45rem 0.75rem', borderRadius: '8px', border: '1px solid var(--border-color)', background: 'var(--bg-secondary)', color: 'var(--text-primary)' }}
+                    >
+                      {goalQuarters.map((q) => (
+                        <option key={q} value={q}>{q === 'ALL' ? 'All Quarters' : q}</option>
+                      ))}
+                    </select>
+                    <button type="button" className="btn btn-primary btn-small" onClick={() => { setError(''); setModal('goal'); }}>
+                      <Plus size={14} /> New OKR
+                    </button>
+                  </div>
+                </div>
+
+                {filteredGoals.length === 0 ? (
+                  <p>No OKRs created for this filter yet.</p>
+                ) : (
+                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(320px, 1fr))', gap: '1rem' }}>
+                    {filteredGoals.map((goal) => {
+                      const pct = Math.min(Math.round((goal.currentValue / goal.targetValue) * 100), 100);
+                      const step = Math.max(goal.targetValue * 0.1, goal.unit === 'pts' ? 0.1 : 1);
+                      return (
+                        <article key={goal.id} className="kanban-card" style={{ padding: '1.1rem' }}>
+                          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: '0.5rem' }}>
+                            <div>
+                              <span className="badge badge-info" style={{ marginBottom: '0.4rem' }}>{goal.category} • {goal.quarter}</span>
+                              <h3 style={{ fontSize: '1rem', marginTop: '0.2rem' }}>{goal.title}</h3>
+                              <small style={{ color: 'var(--text-secondary)' }}>{goal.owner.name} • {goal.owner.department || 'Team'}</small>
+                            </div>
+                            <span className={`status-pill ${goal.status === 'COMPLETED' ? 'status-approved' : goal.status === 'AT_RISK' ? 'status-rejected' : 'status-done'}`}>
+                              {goal.status.replace('_', ' ')}
+                            </span>
+                          </div>
+                          {goal.description && <p style={{ fontSize: '0.84rem', margin: '0.25rem 0' }}>{goal.description}</p>}
+                          <div>
+                            <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.84rem', marginBottom: '0.3rem', fontWeight: 600 }}>
+                              <span>{goal.unit === '$' ? `$${goal.currentValue.toLocaleString()}` : `${goal.currentValue} ${goal.unit}`}</span>
+                              <span>{goal.unit === '$' ? `$${goal.targetValue.toLocaleString()}` : `${goal.targetValue} ${goal.unit}`} ({pct}%)</span>
+                            </div>
+                            <div className="progress-track">
+                              <div
+                                className="progress-fill"
+                                style={{
+                                  width: `${pct}%`,
+                                  background: goal.status === 'COMPLETED' ? 'var(--accent-success)' : goal.status === 'AT_RISK' ? 'var(--accent-danger)' : 'var(--accent-primary)',
+                                }}
+                              />
+                            </div>
+                          </div>
+                          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: '0.35rem', flexWrap: 'wrap', gap: '0.4rem' }}>
+                            <div style={{ display: 'flex', gap: '0.35rem' }}>
+                              {goal.status !== 'COMPLETED' && (
+                                <button
+                                  type="button"
+                                  className="btn btn-primary btn-small"
+                                  onClick={() => void updateGoal(goal, { currentValue: Math.min(Number((goal.currentValue + step).toFixed(1)), goal.targetValue) })}
+                                >
+                                  + Progress
+                                </button>
+                              )}
+                              {goal.status === 'ON_TRACK' && (
+                                <button type="button" className="btn btn-secondary btn-small" onClick={() => void updateGoal(goal, { status: 'AT_RISK' })}>
+                                  Flag Risk
+                                </button>
+                              )}
+                              {goal.status === 'AT_RISK' && (
+                                <button type="button" className="btn btn-secondary btn-small" onClick={() => void updateGoal(goal, { status: 'ON_TRACK' })}>
+                                  Mark On Track
+                                </button>
+                              )}
+                            </div>
+                            <button type="button" className="icon-button danger" aria-label={`Delete ${goal.title}`} onClick={() => void remove(`/api/goals/${goal.id}`, 'goal')}>
+                              <Trash2 size={14} />
+                            </button>
+                          </div>
+                        </article>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
+
+          {/* TAB 8: Team Capacity Heatmap & Skills Directory */}
+          {activeTab === 'capacity' && (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '1.5rem' }}>
+              <div className="glass-panel data-section">
+                <div className="section-heading">
+                  <div>
+                    <h2>14-Day Team Capacity & Leave Calendar</h2>
+                    <p style={{ fontSize: '0.86rem' }}>Live heatmap fusing approved/pending leaves, CRM deal load, open deliverables & burnout risk</p>
+                  </div>
+                  <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
+                    <button
+                      type="button"
+                      className="btn btn-secondary btn-small"
+                      onClick={() => exportCsv(
+                        'coreconnect-capacity.csv',
+                        ['Name', 'Role', 'Department', 'Availability %', 'Leave Days', 'Active Deals', 'Pipeline Value', 'Open Tasks', 'Workload Risk', 'Skills'],
+                        (capacity?.rows ?? []).map((r) => [r.user.name, r.user.role, r.user.department || '', r.availabilityPercent, r.leaveDays, r.activeDeals, r.pipelineValue, r.openTasks, r.workloadRisk, r.user.skills || ''])
+                      )}
+                    >
+                      <Download size={14} /> Export CSV
+                    </button>
+                    <button type="button" className="btn btn-primary btn-small" onClick={() => { setError(''); setModal('user'); }}>
+                      <UserPlus size={14} /> Onboard Member
+                    </button>
+                  </div>
+                </div>
+
+                <div style={{ display: 'flex', gap: '1rem', flexWrap: 'wrap', fontSize: '0.8rem', marginBottom: '1rem', color: 'var(--text-secondary)' }}>
+                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}><span className="cap-cell cap-available">✓</span> Available</span>
+                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}><span className="cap-cell cap-overloaded">!</span> High Load / Burnout</span>
+                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}><span className="cap-cell cap-pending_leave">?</span> Pending Leave</span>
+                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}><span className="cap-cell cap-on_leave">L</span> Approved Leave</span>
+                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}><span className="cap-cell cap-weekend">–</span> Weekend</span>
+                </div>
+
+                {capacity && (
+                  <div className="table-scroll">
+                    <table className="capacity-table">
+                      <thead>
+                        <tr>
+                          <th>Team Member</th>
+                          <th>Avail %</th>
+                          <th>Load</th>
+                          {capacity.days.map((d) => (
+                            <th key={d.date} title={`${d.weekday}, ${d.label}`}>
+                              <div style={{ fontSize: '0.68rem', color: 'var(--text-secondary)' }}>{d.weekday}</div>
+                              <div>{d.label.split(' ')[1]}</div>
+                            </th>
+                          ))}
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {capacity.rows.map((row) => (
+                          <tr key={row.user.id}>
+                            <td>
+                              <strong>{row.user.name}</strong>
+                              <small className="cell-detail">{row.user.department || 'Staff'}</small>
+                            </td>
+                            <td>
+                              <strong style={{ color: row.availabilityPercent < 60 ? 'var(--accent-danger)' : row.availabilityPercent < 85 ? 'var(--accent-warning)' : 'var(--accent-success)' }}>
+                                {row.availabilityPercent}%
+                              </strong>
+                            </td>
+                            <td>
+                              <small>{row.activeDeals}d / {row.openTasks}t</small>
+                            </td>
+                            {row.calendar.map((cell) => {
+                              const glyph = cell.status === 'AVAILABLE' ? '✓' : cell.status === 'OVERLOADED' ? '!' : cell.status === 'PENDING_LEAVE' ? '?' : cell.status === 'ON_LEAVE' ? 'L' : '–';
+                              return (
+                                <td key={cell.date}>
+                                  <span className={`cap-cell cap-${cell.status.toLowerCase()}`} title={`${row.user.name} (${cell.date}): ${cell.label}`}>
+                                    {glyph}
+                                  </span>
+                                </td>
+                              );
+                            })}
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </div>
+
+              <div className="glass-panel data-section">
+                <h2>Team Skills Directory (Powers AI Matchmaker)</h2>
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(290px, 1fr))', gap: '1rem' }}>
+                  {users.map((u) => (
+                    <article key={u.id} className="kanban-card" style={{ padding: '1rem' }}>
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start' }}>
+                        <div>
+                          <strong style={{ fontSize: '1rem' }}>{u.name}</strong>
+                          <small className="cell-detail">{u.position || u.role} • {u.department || 'General'}</small>
+                          <small className="cell-detail">{u.email}</small>
+                        </div>
+                        <button
+                          type="button"
+                          className="icon-button"
+                          aria-label={`Edit ${u.name}`}
+                          onClick={() => { setEditingUser(u); setError(''); setModal('editUser'); }}
+                        >
+                          <Pencil size={14} />
+                        </button>
+                      </div>
+                      <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.35rem', marginTop: '0.5rem' }}>
+                        {u.skills ? u.skills.split(',').map((sk) => (
+                          <span key={sk.trim()} className="badge badge-info" style={{ textTransform: 'none', fontWeight: 500 }}>{sk.trim()}</span>
+                        )) : <span style={{ fontSize: '0.8rem', color: 'var(--text-secondary)' }}>No skills listed yet</span>}
+                      </div>
+                    </article>
+                  ))}
+                </div>
+              </div>
+            </div>
+          )}
         </>
       )}
     </main>
@@ -1073,6 +1637,208 @@ function EmployerCenter() {
               <textarea name="feedback" rows={3} placeholder="Quote direct feedback from client..." />
             </label>
             <button className="btn btn-primary" type="submit">Save Feedback</button>
+          </form>
+        </section>
+      </div>
+    )}
+
+    {/* MODAL 5: Generate Invoice */}
+    {modal === 'invoice' && (
+      <div className="modal-backdrop" role="presentation" onMouseDown={(e) => { if (e.target === e.currentTarget) setModal(null); }}>
+        <section className="glass-panel modal-panel" role="dialog" aria-modal="true" aria-labelledby="invoice-modal-title">
+          <div className="modal-heading">
+            <h2 id="invoice-modal-title">Generate Client Invoice</h2>
+            <button className="icon-button" aria-label="Close" onClick={() => setModal(null)}>×</button>
+          </div>
+          <form className="form-stack" onSubmit={submitInvoice}>
+            <label>Link to CRM Deal (optional — auto-fills client details)
+              <select name="leadId" defaultValue="">
+                <option value="">Standalone / Manual Invoice</option>
+                {leads.map((l) => (
+                  <option key={l.id} value={l.id}>{l.name} — {l.company} (${(l.value || 0).toLocaleString()})</option>
+                ))}
+              </select>
+            </label>
+            <label style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexDirection: 'row', cursor: 'pointer' }}>
+              <input type="checkbox" checked={invoiceAutoHours} onChange={(e) => setInvoiceAutoHours(e.target.checked)} style={{ width: 'auto' }} />
+              <span>Auto-pull billable hours logged on the selected deal</span>
+            </label>
+            <div className="form-row">
+              <label>Client Contact Name<input name="clientName" placeholder="Auto-filled from deal if linked" /></label>
+              <label>Company<input name="company" placeholder="Auto-filled from deal if linked" /></label>
+            </div>
+            <label>Billing Email<input name="clientEmail" type="email" placeholder="accounts@client.com" /></label>
+            <div className="form-row">
+              <label>Hourly Rate ($/hr)<input name="hourlyRate" type="number" min="0" step="1" required defaultValue="150" /></label>
+              <label>Tax Rate (%)<input name="taxRate" type="number" min="0" max="100" step="0.5" defaultValue="10" /></label>
+            </div>
+            <div className="form-row">
+              <label>Manual Hours (used if auto-pull off or no deal)<input name="hoursBilled" type="number" min="0" step="0.5" defaultValue="20" /></label>
+              <label>Due Date<input name="dueDate" type="date" /></label>
+            </div>
+            <label>Initial Status
+              <select name="status" defaultValue="DRAFT">
+                <option value="DRAFT">Draft</option>
+                <option value="SENT">Sent (Accounts Receivable)</option>
+                <option value="PAID">Paid</option>
+              </select>
+            </label>
+            <label>Line Item Notes<textarea name="notes" rows={2} placeholder="Deliverables covered by this billing cycle..." /></label>
+            <button className="btn btn-primary" type="submit">Create Invoice</button>
+          </form>
+        </section>
+      </div>
+    )}
+
+    {/* MODAL 6: Invoice Print Preview */}
+    {modal === 'invoicePreview' && previewInvoice && (
+      <div className="modal-backdrop" role="presentation" onMouseDown={(e) => { if (e.target === e.currentTarget) setModal(null); }}>
+        <section className="glass-panel modal-panel" role="dialog" aria-modal="true" style={{ maxWidth: '580px' }}>
+          <div className="modal-heading">
+            <div>
+              <h2>{previewInvoice.invoiceNumber}</h2>
+              <small style={{ color: 'var(--text-secondary)' }}>CoreConnect Unified Billing</small>
+            </div>
+            <button className="icon-button" aria-label="Close" onClick={() => setModal(null)}>×</button>
+          </div>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '0.85rem', fontSize: '0.92rem' }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', flexWrap: 'wrap', gap: '0.5rem' }}>
+              <div>
+                <strong>Billed To</strong>
+                <div>{previewInvoice.company}</div>
+                <div style={{ color: 'var(--text-secondary)' }}>{previewInvoice.clientName}</div>
+                {previewInvoice.clientEmail && <div style={{ color: 'var(--text-secondary)' }}>{previewInvoice.clientEmail}</div>}
+              </div>
+              <div style={{ textAlign: 'right' }}>
+                <span className={`status-pill ${previewInvoice.status === 'PAID' ? 'status-approved' : previewInvoice.status === 'OVERDUE' ? 'status-rejected' : 'status-done'}`}>
+                  {previewInvoice.status}
+                </span>
+                <div style={{ marginTop: '0.4rem', color: 'var(--text-secondary)' }}>Issued: {new Date(previewInvoice.issuedDate).toLocaleDateString()}</div>
+                <div style={{ color: 'var(--text-secondary)' }}>Due: {new Date(previewInvoice.dueDate).toLocaleDateString()}</div>
+              </div>
+            </div>
+            <div style={{ borderTop: '1px solid var(--border-color)', borderBottom: '1px solid var(--border-color)', padding: '0.85rem 0' }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '0.35rem' }}>
+                <span>Billable Consulting ({previewInvoice.hoursBilled}h @ ${previewInvoice.hourlyRate}/hr)</span>
+                <strong>${previewInvoice.subtotal.toLocaleString()}</strong>
+              </div>
+              <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '0.35rem', color: 'var(--text-secondary)' }}>
+                <span>Tax ({previewInvoice.taxRate}%)</span>
+                <span>${(previewInvoice.totalAmount - previewInvoice.subtotal).toLocaleString(undefined, { maximumFractionDigits: 2 })}</span>
+              </div>
+              <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '1.1rem', marginTop: '0.5rem' }}>
+                <strong>Total Due</strong>
+                <strong style={{ color: 'var(--accent-primary)' }}>${previewInvoice.totalAmount.toLocaleString()}</strong>
+              </div>
+            </div>
+            {previewInvoice.notes && <p style={{ fontSize: '0.85rem' }}>{previewInvoice.notes}</p>}
+            <button type="button" className="btn btn-primary" onClick={() => window.print()}>
+              <Printer size={15} /> Print / Save PDF
+            </button>
+          </div>
+        </section>
+      </div>
+    )}
+
+    {/* MODAL 7: Create OKR Goal */}
+    {modal === 'goal' && (
+      <div className="modal-backdrop" role="presentation" onMouseDown={(e) => { if (e.target === e.currentTarget) setModal(null); }}>
+        <section className="glass-panel modal-panel" role="dialog" aria-modal="true" aria-labelledby="goal-modal-title">
+          <div className="modal-heading">
+            <h2 id="goal-modal-title">Create Quarterly OKR Goal</h2>
+            <button className="icon-button" aria-label="Close" onClick={() => setModal(null)}>×</button>
+          </div>
+          <form className="form-stack" onSubmit={submitGoal}>
+            <label>Objective / Goal Title<input name="title" required placeholder="e.g. Grow Enterprise Pipeline by $250K" /></label>
+            <label>Description<textarea name="description" rows={2} placeholder="Measurable key results..." /></label>
+            <div className="form-row">
+              <label>Owner
+                <select name="ownerId" required defaultValue="">
+                  <option value="" disabled>Select team member</option>
+                  {users.map((u) => (
+                    <option key={u.id} value={u.id}>{u.name} ({u.department || u.role})</option>
+                  ))}
+                </select>
+              </label>
+              <label>Category
+                <select name="category" defaultValue="Delivery">
+                  <option value="Revenue">Revenue</option>
+                  <option value="Delivery">Delivery</option>
+                  <option value="Utilization">Utilization</option>
+                  <option value="CSAT">CSAT</option>
+                  <option value="Learning">Learning</option>
+                </select>
+              </label>
+            </div>
+            <div className="form-row">
+              <label>Quarter<input name="quarter" required defaultValue="Q1 2027" /></label>
+              <label>Due Date<input name="dueDate" type="date" /></label>
+            </div>
+            <div className="form-row">
+              <label>Target Value<input name="targetValue" type="number" step="0.1" min="0.1" required defaultValue="100" /></label>
+              <label>Starting Value<input name="currentValue" type="number" step="0.1" min="0" defaultValue="0" /></label>
+              <label>Unit<input name="unit" required defaultValue="%" placeholder="%, $, deals, pts" /></label>
+            </div>
+            <button className="btn btn-primary" type="submit">Assign OKR</button>
+          </form>
+        </section>
+      </div>
+    )}
+
+    {/* MODAL 8: Onboard Team Member */}
+    {modal === 'user' && (
+      <div className="modal-backdrop" role="presentation" onMouseDown={(e) => { if (e.target === e.currentTarget) setModal(null); }}>
+        <section className="glass-panel modal-panel" role="dialog" aria-modal="true" aria-labelledby="user-modal-title">
+          <div className="modal-heading">
+            <h2 id="user-modal-title">Onboard Team Member</h2>
+            <button className="icon-button" aria-label="Close" onClick={() => setModal(null)}>×</button>
+          </div>
+          <form className="form-stack" onSubmit={submitUser}>
+            <div className="form-row">
+              <label>Full Name<input name="name" required placeholder="Elena Rostova" /></label>
+              <label>Work Email<input name="email" type="email" required placeholder="elena@company.com" /></label>
+            </div>
+            <div className="form-row">
+              <label>Temporary Password<input name="password" type="password" minLength={6} required placeholder="Min 6 characters" /></label>
+              <label>Role
+                <select name="role" defaultValue="EMPLOYEE">
+                  <option value="EMPLOYEE">Employee</option>
+                  <option value="EMPLOYER">Employer / Admin</option>
+                </select>
+              </label>
+            </div>
+            <div className="form-row">
+              <label>Department<input name="department" placeholder="Engineering, Sales, Product..." /></label>
+              <label>Position<input name="position" placeholder="Senior Cloud Engineer" /></label>
+            </div>
+            <label>Annual Salary ($ USD, optional)<input name="salary" type="number" min="0" step="1000" /></label>
+            <label>Skills (comma-separated — powers AI Matchmaker)
+              <input name="skills" placeholder="AWS, TypeScript, Kubernetes, Security" />
+            </label>
+            <button className="btn btn-primary" type="submit">Create Account & Onboard</button>
+          </form>
+        </section>
+      </div>
+    )}
+
+    {/* MODAL 9: Edit Team Member Profile & Skills */}
+    {modal === 'editUser' && editingUser && (
+      <div className="modal-backdrop" role="presentation" onMouseDown={(e) => { if (e.target === e.currentTarget) { setModal(null); setEditingUser(null); } }}>
+        <section className="glass-panel modal-panel" role="dialog" aria-modal="true" aria-labelledby="edit-user-title">
+          <div className="modal-heading">
+            <h2 id="edit-user-title">Edit {editingUser.name}</h2>
+            <button className="icon-button" aria-label="Close" onClick={() => { setModal(null); setEditingUser(null); }}>×</button>
+          </div>
+          <form className="form-stack" onSubmit={submitEditUser}>
+            <label>Full Name<input name="name" required defaultValue={editingUser.name} /></label>
+            <div className="form-row">
+              <label>Department<input name="department" defaultValue={editingUser.department || ''} /></label>
+              <label>Position<input name="position" defaultValue={editingUser.position || ''} /></label>
+            </div>
+            <label>Technical & Domain Skills (comma-separated)
+              <textarea name="skills" rows={3} defaultValue={editingUser.skills || ''} placeholder="AWS, Kubernetes, Python, Enterprise Sales..." />
+            </label>
+            <button className="btn btn-primary" type="submit">Save Profile</button>
           </form>
         </section>
       </div>
