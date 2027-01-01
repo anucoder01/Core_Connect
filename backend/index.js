@@ -201,6 +201,67 @@ app.get('/api/users', requireAuth, requireEmployer, asyncRoute(async (_req, res)
   res.json(users);
 }));
 
+app.post('/api/users', requireAuth, requireEmployer, asyncRoute(async (req, res) => {
+  const { name, email, password, role, department, position, salary, skills } = req.body;
+  if (!name?.trim() || !email?.trim() || !password || String(password).length < 6) {
+    return invalid(res, 'Name, valid email, and password (min 6 characters) are required.');
+  }
+  const normalizedEmail = email.trim().toLowerCase();
+  const existing = await prisma.user.findUnique({ where: { email: normalizedEmail } });
+  if (existing) return res.status(409).json({ error: 'A team member with this email already exists.' });
+  const userRole = role === 'EMPLOYER' ? 'EMPLOYER' : 'EMPLOYEE';
+  const numericSalary = salary !== undefined && salary !== '' ? Number(salary) : null;
+  if (numericSalary !== null && (!Number.isFinite(numericSalary) || numericSalary < 0)) {
+    return invalid(res, 'Salary must be a non-negative number.');
+  }
+  const hashedPassword = await bcrypt.hash(String(password), 12);
+  const created = await prisma.user.create({
+    data: {
+      name: name.trim(),
+      email: normalizedEmail,
+      password: hashedPassword,
+      role: userRole,
+      department: department?.trim() || null,
+      position: position?.trim() || null,
+      salary: numericSalary,
+      skills: skills?.trim() || null,
+    },
+  });
+  await createNotification(
+    created.id,
+    'Welcome to CoreConnect!',
+    `Your ${userRole.toLowerCase()} account is active. Review your assigned deliverables, OKRs, and leave schedule.`,
+    'SYSTEM'
+  );
+  await recordAudit(req, 'CREATE', 'USER', created.id, `Onboarded team member ${created.name} (${created.department || 'Unassigned'})`);
+  res.status(201).json(cleanUser(created));
+}));
+
+app.put('/api/users/:id', requireAuth, asyncRoute(async (req, res) => {
+  const target = await prisma.user.findUnique({ where: { id: req.params.id } });
+  if (!target) return res.status(404).json({ error: 'Team member not found.' });
+  const isSelf = req.user.id === target.id;
+  if (!isEmployer(req) && !isSelf) return res.status(403).json({ error: 'Not authorized to edit this profile.' });
+
+  const data = {};
+  if (req.body.skills !== undefined) data.skills = req.body.skills?.trim() || null;
+  if (isEmployer(req)) {
+    if (req.body.name?.trim()) data.name = req.body.name.trim();
+    if (req.body.department !== undefined) data.department = req.body.department?.trim() || null;
+    if (req.body.position !== undefined) data.position = req.body.position?.trim() || null;
+    if (req.body.role && ['EMPLOYER', 'EMPLOYEE'].includes(req.body.role)) data.role = req.body.role;
+    if (req.body.salary !== undefined && req.body.salary !== '') {
+      const numericSalary = Number(req.body.salary);
+      if (!Number.isFinite(numericSalary) || numericSalary < 0) return invalid(res, 'Salary must be a non-negative number.');
+      data.salary = numericSalary;
+    }
+  }
+
+  const updated = await prisma.user.update({ where: { id: target.id }, data });
+  await recordAudit(req, 'UPDATE', 'USER', updated.id, `Updated profile/skills for ${updated.name}`);
+  res.json(cleanUser(updated));
+}));
+
 // --- Leave Requests ---
 
 app.get('/api/leaves', requireAuth, asyncRoute(async (req, res) => {
@@ -841,6 +902,363 @@ app.get('/api/analytics/utilization', requireAuth, asyncRoute(async (req, res) =
     utilizationRate,
     projectBurn,
   });
+}));
+
+// --- Feature 1: Automated Invoicing & Revenue Billing ---
+
+app.get('/api/invoices', requireAuth, asyncRoute(async (req, res) => {
+  const where = isEmployer(req) ? undefined : { lead: { assigneeId: req.user.id } };
+  const invoices = await prisma.invoice.findMany({
+    where,
+    include: {
+      lead: { select: { id: true, name: true, company: true, value: true, assignee: { select: { id: true, name: true } } } },
+    },
+    orderBy: [{ issuedDate: 'desc' }, { createdAt: 'desc' }],
+  });
+  res.json(invoices);
+}));
+
+app.post('/api/invoices', requireAuth, requireEmployer, asyncRoute(async (req, res) => {
+  const { leadId, clientName, company, clientEmail, hoursBilled, hourlyRate, taxRate, dueDate, status, notes, fromTimeEntries } = req.body;
+  const rate = Number(hourlyRate ?? 150);
+  const tax = Number(taxRate ?? 0);
+  if (!Number.isFinite(rate) || rate < 0) return invalid(res, 'Hourly rate must be a non-negative number.');
+  if (!Number.isFinite(tax) || tax < 0 || tax > 100) return invalid(res, 'Tax rate must be between 0 and 100.');
+
+  let resolvedClientName = clientName?.trim();
+  let resolvedCompany = company?.trim();
+  let resolvedEmail = clientEmail?.trim() || null;
+  let resolvedHours = Number(hoursBilled ?? 0);
+
+  if (leadId) {
+    const lead = await prisma.lead.findUnique({ where: { id: leadId } });
+    if (!lead) return invalid(res, 'Referenced CRM lead does not exist.');
+    if (!resolvedClientName) resolvedClientName = lead.name;
+    if (!resolvedCompany) resolvedCompany = lead.company;
+    if (!resolvedEmail) resolvedEmail = lead.email;
+
+    if (fromTimeEntries) {
+      const billableEntries = await prisma.timeEntry.findMany({
+        where: { leadId: lead.id, billable: true },
+        select: { hours: true },
+      });
+      resolvedHours = Math.round(billableEntries.reduce((sum, e) => sum + e.hours, 0) * 100) / 100;
+      if (resolvedHours <= 0) {
+        return invalid(res, 'No billable time entries found for this deal. Enter hours manually instead.');
+      }
+    }
+  }
+
+  if (!resolvedClientName || !resolvedCompany) return invalid(res, 'Client name and company are required.');
+  if (!Number.isFinite(resolvedHours) || resolvedHours <= 0) return invalid(res, 'Billed hours must be greater than zero.');
+
+  const parsedDue = dueDate ? new Date(dueDate) : new Date(Date.now() + 30 * 24 * 60 * 60 * 1000);
+  if (!Number.isFinite(+parsedDue)) return invalid(res, 'Invalid due date.');
+
+  const allowedStatuses = ['DRAFT', 'SENT', 'PAID', 'OVERDUE', 'VOID'];
+  const invoiceStatus = allowedStatuses.includes(status) ? status : 'DRAFT';
+  const subtotal = Math.round(resolvedHours * rate * 100) / 100;
+  const totalAmount = Math.round(subtotal * (1 + tax / 100) * 100) / 100;
+  const count = await prisma.invoice.count();
+  const invoiceNumber = `INV-${new Date().getFullYear()}-${String(1001 + count + Math.floor(Math.random() * 90)).padStart(4, '0')}`;
+
+  const created = await prisma.invoice.create({
+    data: {
+      invoiceNumber,
+      leadId: leadId || null,
+      clientName: resolvedClientName,
+      company: resolvedCompany,
+      clientEmail: resolvedEmail,
+      hoursBilled: resolvedHours,
+      hourlyRate: rate,
+      subtotal,
+      taxRate: tax,
+      totalAmount,
+      status: invoiceStatus,
+      dueDate: parsedDue,
+      paidAt: invoiceStatus === 'PAID' ? new Date() : null,
+      notes: notes?.trim() || null,
+      createdById: req.user.id,
+    },
+    include: {
+      lead: { select: { id: true, name: true, company: true, value: true } },
+    },
+  });
+
+  await recordAudit(req, 'CREATE', 'INVOICE', created.id, `Created invoice ${created.invoiceNumber} for ${created.company} ($${created.totalAmount.toLocaleString()})`);
+  await notifyEmployers(
+    'Invoice Generated',
+    `${created.invoiceNumber} issued for ${created.company} — $${created.totalAmount.toLocaleString()} (${created.hoursBilled}h @ $${created.hourlyRate}/hr).`,
+    'SYSTEM'
+  );
+  res.status(201).json(created);
+}));
+
+app.put('/api/invoices/:id', requireAuth, requireEmployer, asyncRoute(async (req, res) => {
+  const existing = await prisma.invoice.findUnique({ where: { id: req.params.id } });
+  if (!existing) return res.status(404).json({ error: 'Invoice not found.' });
+  const allowedStatuses = ['DRAFT', 'SENT', 'PAID', 'OVERDUE', 'VOID'];
+  const nextStatus = req.body.status;
+  if (nextStatus && !allowedStatuses.includes(nextStatus)) return invalid(res, 'Invalid invoice status.');
+
+  const data = {};
+  if (nextStatus) {
+    data.status = nextStatus;
+    if (nextStatus === 'PAID' && !existing.paidAt) data.paidAt = new Date();
+    if (nextStatus !== 'PAID') data.paidAt = null;
+  }
+  if (req.body.notes !== undefined) data.notes = req.body.notes?.trim() || null;
+
+  const updated = await prisma.invoice.update({
+    where: { id: existing.id },
+    data,
+    include: { lead: { select: { id: true, name: true, company: true, value: true } } },
+  });
+
+  await recordAudit(req, 'UPDATE', 'INVOICE', updated.id, `Invoice ${updated.invoiceNumber} marked ${updated.status}`);
+  if (nextStatus === 'PAID') {
+    await notifyEmployers('Invoice Paid', `${updated.invoiceNumber} (${updated.company}) for $${updated.totalAmount.toLocaleString()} was collected.`, 'SYSTEM');
+  } else if (nextStatus === 'OVERDUE') {
+    await notifyEmployers('Invoice Overdue', `${updated.invoiceNumber} (${updated.company}) for $${updated.totalAmount.toLocaleString()} is past due.`, 'ALERT');
+  }
+  res.json(updated);
+}));
+
+app.delete('/api/invoices/:id', requireAuth, requireEmployer, asyncRoute(async (req, res) => {
+  const existing = await prisma.invoice.findUnique({ where: { id: req.params.id } });
+  if (!existing) return res.status(404).json({ error: 'Invoice not found.' });
+  await prisma.invoice.delete({ where: { id: existing.id } });
+  await recordAudit(req, 'DELETE', 'INVOICE', existing.id, `Deleted invoice ${existing.invoiceNumber}`);
+  res.status(204).end();
+}));
+
+app.get('/api/analytics/billing', requireAuth, requireEmployer, asyncRoute(async (_req, res) => {
+  const invoices = await prisma.invoice.findMany({ where: { status: { not: 'VOID' } } });
+  const totalInvoiced = invoices.reduce((s, inv) => s + inv.totalAmount, 0);
+  const collectedRevenue = invoices.filter((inv) => inv.status === 'PAID').reduce((s, inv) => s + inv.totalAmount, 0);
+  const pendingAR = invoices.filter((inv) => inv.status === 'SENT').reduce((s, inv) => s + inv.totalAmount, 0);
+  const overdueAmount = invoices.filter((inv) => inv.status === 'OVERDUE').reduce((s, inv) => s + inv.totalAmount, 0);
+  const draftAmount = invoices.filter((inv) => inv.status === 'DRAFT').reduce((s, inv) => s + inv.totalAmount, 0);
+  const billedHoursTotal = invoices.reduce((s, inv) => s + inv.hoursBilled, 0);
+  const collectionRate = totalInvoiced > 0 ? Math.round((collectedRevenue / totalInvoiced) * 100) : 0;
+
+  const clientMap = new Map();
+  for (const inv of invoices) {
+    const entry = clientMap.get(inv.company) || { company: inv.company, total: 0, paid: 0, outstanding: 0 };
+    entry.total += inv.totalAmount;
+    if (inv.status === 'PAID') entry.paid += inv.totalAmount;
+    else if (inv.status === 'SENT' || inv.status === 'OVERDUE') entry.outstanding += inv.totalAmount;
+    clientMap.set(inv.company, entry);
+  }
+
+  res.json({
+    totalInvoiced,
+    collectedRevenue,
+    pendingAR,
+    overdueAmount,
+    draftAmount,
+    billedHoursTotal,
+    collectionRate,
+    invoiceCount: invoices.length,
+    byClient: Array.from(clientMap.values()).sort((a, b) => b.total - a.total),
+  });
+}));
+
+// --- Feature 2: Quarterly OKRs & Performance Goals ---
+
+app.get('/api/goals', requireAuth, asyncRoute(async (req, res) => {
+  const where = isEmployer(req) ? {} : { ownerId: req.user.id };
+  if (typeof req.query.quarter === 'string' && req.query.quarter.trim()) {
+    where.quarter = req.query.quarter.trim();
+  }
+  const goals = await prisma.goal.findMany({
+    where,
+    include: { owner: { select: { id: true, name: true, department: true, position: true } } },
+    orderBy: [{ quarter: 'desc' }, { status: 'asc' }, { updatedAt: 'desc' }],
+  });
+  res.json(goals);
+}));
+
+app.post('/api/goals', requireAuth, asyncRoute(async (req, res) => {
+  const { title, description, category, quarter, targetValue, currentValue, unit, dueDate, ownerId } = req.body;
+  if (!title?.trim()) return invalid(res, 'Goal title is required.');
+  const target = Number(targetValue);
+  const current = Number(currentValue ?? 0);
+  if (!Number.isFinite(target) || target <= 0) return invalid(res, 'Target value must be greater than zero.');
+  if (!Number.isFinite(current) || current < 0) return invalid(res, 'Current value must be non-negative.');
+
+  const resolvedOwnerId = isEmployer(req) && ownerId ? ownerId : req.user.id;
+  const owner = await prisma.user.findUnique({ where: { id: resolvedOwnerId }, select: { id: true, name: true } });
+  if (!owner) return invalid(res, 'Assigned goal owner not found.');
+
+  const parsedDue = dueDate ? new Date(dueDate) : null;
+  if (parsedDue && !Number.isFinite(+parsedDue)) return invalid(res, 'Invalid goal due date.');
+
+  const status = current >= target ? 'COMPLETED' : 'ON_TRACK';
+  const created = await prisma.goal.create({
+    data: {
+      title: title.trim(),
+      description: description?.trim() || null,
+      category: category?.trim() || 'Delivery',
+      quarter: quarter?.trim() || 'Q1 2027',
+      targetValue: target,
+      currentValue: current,
+      unit: unit?.trim() || '%',
+      status,
+      dueDate: parsedDue,
+      ownerId: resolvedOwnerId,
+    },
+    include: { owner: { select: { id: true, name: true, department: true, position: true } } },
+  });
+
+  await recordAudit(req, 'CREATE', 'GOAL', created.id, `Created OKR "${created.title}" for ${owner.name} (${created.quarter})`);
+  if (resolvedOwnerId !== req.user.id) {
+    await createNotification(resolvedOwnerId, 'New OKR Assigned', `You have a new ${created.quarter} goal: "${created.title}".`, 'TASK');
+  }
+  res.status(201).json(created);
+}));
+
+app.put('/api/goals/:id', requireAuth, asyncRoute(async (req, res) => {
+  const existing = await prisma.goal.findUnique({ where: { id: req.params.id }, include: { owner: { select: { name: true } } } });
+  if (!existing) return res.status(404).json({ error: 'Goal not found.' });
+  if (!isEmployer(req) && existing.ownerId !== req.user.id) return res.status(403).json({ error: 'You can only update your own goals.' });
+
+  const nextCurrent = req.body.currentValue !== undefined ? Number(req.body.currentValue) : existing.currentValue;
+  const nextTarget = isEmployer(req) && req.body.targetValue !== undefined ? Number(req.body.targetValue) : existing.targetValue;
+  if (!Number.isFinite(nextCurrent) || nextCurrent < 0) return invalid(res, 'Current value must be non-negative.');
+  if (!Number.isFinite(nextTarget) || nextTarget <= 0) return invalid(res, 'Target value must be greater than zero.');
+
+  let nextStatus = existing.status;
+  if (req.body.status && ['ON_TRACK', 'AT_RISK', 'COMPLETED'].includes(req.body.status)) {
+    nextStatus = req.body.status;
+  }
+  if (nextCurrent >= nextTarget) nextStatus = 'COMPLETED';
+  else if (existing.status === 'COMPLETED' && nextCurrent < nextTarget && !req.body.status) nextStatus = 'ON_TRACK';
+
+  const updated = await prisma.goal.update({
+    where: { id: existing.id },
+    data: {
+      ...(isEmployer(req) && req.body.title?.trim() ? { title: req.body.title.trim() } : {}),
+      ...(req.body.description !== undefined ? { description: req.body.description?.trim() || null } : {}),
+      currentValue: nextCurrent,
+      targetValue: nextTarget,
+      status: nextStatus,
+    },
+    include: { owner: { select: { id: true, name: true, department: true, position: true } } },
+  });
+
+  await recordAudit(req, 'UPDATE', 'GOAL', updated.id, `Updated OKR "${updated.title}" (${updated.currentValue}/${updated.targetValue} ${updated.unit} — ${updated.status})`);
+  if (nextStatus === 'COMPLETED' && existing.status !== 'COMPLETED') {
+    await notifyEmployers('OKR Completed', `${existing.owner.name} achieved "${updated.title}" (${updated.quarter})!`, 'SYSTEM');
+  } else if (nextStatus === 'AT_RISK' && existing.status !== 'AT_RISK') {
+    await notifyEmployers('OKR Flagged At Risk', `${existing.owner.name} flagged "${updated.title}" as AT RISK.`, 'ALERT');
+  }
+  res.json(updated);
+}));
+
+app.delete('/api/goals/:id', requireAuth, asyncRoute(async (req, res) => {
+  const existing = await prisma.goal.findUnique({ where: { id: req.params.id } });
+  if (!existing) return res.status(404).json({ error: 'Goal not found.' });
+  if (!isEmployer(req) && existing.ownerId !== req.user.id) return res.status(403).json({ error: 'You can only delete your own goals.' });
+  await prisma.goal.delete({ where: { id: existing.id } });
+  await recordAudit(req, 'DELETE', 'GOAL', existing.id, `Deleted OKR "${existing.title}"`);
+  res.status(204).end();
+}));
+
+// --- Feature 3: Team Capacity & Leave Calendar Matrix ---
+
+app.get('/api/analytics/capacity', requireAuth, requireEmployer, asyncRoute(async (_req, res) => {
+  const today = dayStart(new Date());
+  const days = [];
+  for (let i = 0; i < 14; i += 1) {
+    const d = new Date(today.getTime() + i * 24 * 60 * 60 * 1000);
+    const iso = d.toISOString().slice(0, 10);
+    const weekday = d.getUTCDay();
+    days.push({
+      date: iso,
+      label: d.toLocaleDateString('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' }),
+      weekday: d.toLocaleDateString('en-US', { weekday: 'short', timeZone: 'UTC' }),
+      isWeekend: weekday === 0 || weekday === 6,
+    });
+  }
+
+  const endWindow = dayEnd(days[days.length - 1].date);
+  const [users, leaves, openLeads, openTasks, pulses] = await Promise.all([
+    prisma.user.findMany({
+      select: { id: true, name: true, email: true, role: true, department: true, position: true, skills: true },
+      orderBy: [{ role: 'asc' }, { name: 'asc' }],
+    }),
+    prisma.leaveRequest.findMany({
+      where: {
+        status: { in: ['APPROVED', 'PENDING'] },
+        fromDate: { lte: endWindow },
+        toDate: { gte: today },
+      },
+      select: { id: true, userId: true, type: true, fromDate: true, toDate: true, status: true, riskScore: true },
+    }),
+    prisma.lead.findMany({
+      where: { assigneeId: { not: null }, status: { notIn: ['WON', 'LOST'] } },
+      select: { assigneeId: true, value: true, priority: true },
+    }),
+    prisma.task.findMany({
+      where: { status: { not: 'DONE' } },
+      select: { assigneeId: true, priority: true },
+    }),
+    prisma.pulseCheck.findMany({
+      orderBy: { createdAt: 'desc' },
+      select: { userId: true, workloadRisk: true, score: true },
+    }),
+  ]);
+
+  const latestPulse = new Map();
+  for (const p of pulses) {
+    if (p.userId && !latestPulse.has(p.userId)) latestPulse.set(p.userId, p);
+  }
+
+  const rows = users.map((u) => {
+    const userDeals = openLeads.filter((l) => l.assigneeId === u.id);
+    const userTasks = openTasks.filter((t) => t.assigneeId === u.id);
+    const userLeaves = leaves.filter((lv) => lv.userId === u.id);
+    const pulse = latestPulse.get(u.id) || null;
+    const isOverloaded = userDeals.length >= 2 || userTasks.length >= 3 || (pulse && ['HIGH', 'BURNOUT'].includes(pulse.workloadRisk));
+
+    let leaveDaysCount = 0;
+    let workingDaysCount = 0;
+    const calendar = days.map((day) => {
+      if (day.isWeekend) return { date: day.date, status: 'WEEKEND', label: 'Weekend' };
+      workingDaysCount += 1;
+      const dayTime = new Date(day.date).getTime();
+      const hitLeave = userLeaves.find((lv) => {
+        const from = dayStart(lv.fromDate).getTime();
+        const to = dayStart(lv.toDate).getTime();
+        return dayTime >= from && dayTime <= to;
+      });
+      if (hitLeave) {
+        if (hitLeave.status === 'APPROVED') {
+          leaveDaysCount += 1;
+          return { date: day.date, status: 'ON_LEAVE', label: `${hitLeave.type} (Approved)` };
+        }
+        return { date: day.date, status: 'PENDING_LEAVE', label: `${hitLeave.type} (Pending — ${hitLeave.riskScore} risk)` };
+      }
+      if (isOverloaded) return { date: day.date, status: 'OVERLOADED', label: `High load (${userDeals.length} deals, ${userTasks.length} tasks)` };
+      return { date: day.date, status: 'AVAILABLE', label: 'Available' };
+    });
+
+    const availabilityPercent = workingDaysCount > 0 ? Math.round(((workingDaysCount - leaveDaysCount) / workingDaysCount) * 100) : 100;
+
+    return {
+      user: u,
+      activeDeals: userDeals.length,
+      pipelineValue: userDeals.reduce((s, d) => s + (d.value || 0), 0),
+      openTasks: userTasks.length,
+      workloadRisk: pulse?.workloadRisk || 'MANAGEABLE',
+      availabilityPercent,
+      leaveDays: leaveDaysCount,
+      calendar,
+    };
+  });
+
+  res.json({ days, rows });
 }));
 
 // --- Error Handler & Server Start ---
